@@ -1,0 +1,108 @@
+name: Build
+
+# Every push to main and every pull request: run the tests, then build the IPK.
+# A v* tag that matches app/appinfo.json's version also publishes a GitHub release.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ARES_CLI_VERSION: "3.2.6"
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Playwright and Chromium
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+      - name: Launcher tests
+        run: python3 tests/test_launcher.py
+      - name: Script tests
+        run: sh tests/test_scripts.sh
+      - name: Shell syntax
+        run: for f in scripts/*.sh tools/*.sh tests/*.sh; do sh -n "$f" || exit 1; done
+
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: webOS CLI
+        run: npm install -g "@webos-tools/cli@$ARES_CLI_VERSION"
+      - name: Build
+        run: sh tools/build.sh
+      - name: Check the version
+        id: version
+        run: |
+          version=$(python3 -c "import json; print(json.load(open('app/appinfo.json'))['version'])")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$version" ]; then
+            echo "::error::the tag ${GITHUB_REF_NAME} isn't app/appinfo.json's version ($version)"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glorious-home-${{ steps.version.outputs.version }}
+          path: build/*
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [test, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Notes, checksums and Homebrew Channel manifest
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          ipk="org.glorious.home_${version}_all.ipk"
+          (cd dist && sha256sum * > SHA256SUMS)
+          # this version's part of the changelog
+          awk -v v="$version" '$0 ~ "^## "v"( |$)" {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "Version $version." > notes.md
+          hash=$(sha256sum "dist/$ipk" | cut -d' ' -f1)
+          cat > dist/org.glorious.home.manifest.json <<EOF
+          {
+            "id": "org.glorious.home",
+            "version": "$version",
+            "type": "web",
+            "title": "Custom Home",
+            "appDescription": "A plain home screen for rooted LG webOS 24 TVs",
+            "iconUri": "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_REF_NAME}/app/largeIcon.png",
+            "sourceUrl": "https://github.com/${GITHUB_REPOSITORY}",
+            "rootRequired": true,
+            "ipkUrl": "$ipk",
+            "ipkHash": { "sha256": "$hash" }
+          }
+          EOF
+          python3 -m json.tool dist/org.glorious.home.manifest.json > /dev/null
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "Glorious Home ${GITHUB_REF_NAME#v}" --notes-file notes.md

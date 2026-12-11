@@ -1,0 +1,21 @@
+{
+  "id": "org.glorious.home",
+  "version": "0.4.0",
+  "vendor": "Custom Home",
+  "type": "web",
+  "main": "index.html",
+  "title": "Custom Home",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "resolution": "1920x1080",
+  "uiRevision": 2,
+  "noSplashOnLaunch": true,
+  "disableBackHistoryAPI": true,
+  "supportQuickStart": false,
+  "inspectable": true,
+  "visible": true,
+  "requiredACG": [
+    "applications.launch"
+  ],
+  "iconColor": "#23304a"
+}
